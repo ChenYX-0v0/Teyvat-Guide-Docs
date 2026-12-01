@@ -1,5 +1,8 @@
-# 01 · AI 服务与 Agent 设计
+# 01 · AI 服务与 Agent 设计（PM Copilot · 已暂缓）
 
+> **归档说明（2026-12-01）**：本文是「派蒙 PM」项目内嵌 Copilot 的设计，**代码零实现，已暂缓**。
+> 独立 AI 服务（`../`）的服务对象已改为「派蒙带你看世界」新闻 Agent，两者共用同一套 AI 服务骨架，但**接口与契约不同**：PM Copilot 要工具调用与人工确认，新闻 Agent 只要结构化生成。恢复 PM Copilot 时再回来看此文。
+>
 > **状态**：🟡 **设计基线 v1.0**（2026-10-27 定）—— **代码零实现**
 > **现状（2026-11-26 核对 `craftpm@2daf798`）**：主仓**没有** `ai-service`、没有 Python 依赖、没有 `services/cmd/ai*`；`/v1/copilot/stream`、`/v1/chat*`、`/internal/tools/*`、`ai_run` / `ai_step` / `ai_action` 三张表**全部不存在**；四进程里也没有 AI 进程（见 `../shared/01` §2.1）。前端同样无 Copilot 面板（见 `../web/02` §10）。
 > **命名对应**：下文写的 `app-service` 即现在的 **`pm-api`**（`services/cmd/pm-api`，:8083）；工具接口将来落在 pm-api 内，不另起服务。
