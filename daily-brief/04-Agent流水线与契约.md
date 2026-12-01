@@ -1,4 +1,4 @@
-# 每日早报 Agent · 流水线与角色契约
+# 派蒙带你看世界 · 流水线与角色契约
 
 > 状态：v2（2026-11-26）｜ 主要变化：**取消人工卡点**、新增候选池与全链路留档
 >
@@ -26,7 +26,7 @@
 
 ## 2. 角色与契约
 
-### 2.1 领域 agent（`agents/domain.py`）
+### 2.1 领域 agent（AI 服 `/v1/score`）
 
 **职责**：在自己领域内打分排序，产出候选，不改写。
 
@@ -55,7 +55,7 @@
 
 约束：`candidates.length <= poolSize`；`score` 0–100；同一事件只留一条（提示词硬性要求）。
 
-### 2.2 PM agent（`agents/pm.py`）
+### 2.2 PM agent（AI 服 `/v1/compose` 第一步，场景 `compose.pm`）
 
 **职责**：把栏目配置翻成**可执行的写作约束**，并决定最终配额。不写正文。
 
@@ -73,7 +73,7 @@
 }
 ```
 
-### 2.3 编辑 agent（`agents/editor.py`）
+### 2.3 编辑 agent（AI 服 `/v1/compose` 第二步，场景 `compose.editor`）
 
 **职责**：合并同事件、改写、排序、导语与金句。
 
@@ -105,11 +105,11 @@
 
 重写最多 1 次；仍不过则保留最长一版并记 `warn`，**不阻塞流程**。
 
-### 2.4 排版 stage（`pipeline/layout.py`，非 LLM）
+### 2.4 排版 stage（AI 服 `/v1/layout`，模板渲染非 LLM）
 
 输出纯数据（日期、金句、按领域分组的条目、页脚声明），前端据此渲染长图。不做 AI 生图。
 
-### 2.5 审核 stage：自动处置（`agents/reviewer.py` + `rules.py`）
+### 2.5 审核 stage：自动处置（AI 服 `/v1/qa` + 业务服 `rules.py`）
 
 **职责**：事实核对 + 合规风险 + 文风，输出可定位到条目的问题，并**自己决定怎么处置**。
 
@@ -168,7 +168,8 @@
 | 某领域候选为空 | 配额转给其他领域，记 `warn` |
 | LLM 返回非 JSON | 重试 1 次，仍失败则该 stage `failed`，整体不出图并告警 |
 | 编辑重写后仍超限 | 记 `warn` 放行 |
-| 审核 `block` 补位用尽 | 出"短版"，标题注明 |
+| 审核 `block` 补位用尽 | 先判断缺额：**> 40% 且模式为 `deep`** ⇒ 触发一次返工（见下行）；否则出"短版"，标题注明 |
+| 返工（REWORK） | **只重跑一站**：事实类 block 重跑 `[domain]` 换候选，措辞类 block 重跑 `[pm]`/`[editor]`。最多 1 轮，前后各写一条 `run_log`，`detail` 记 `reworkFrom / issuesResolved / delta`。仍不足 ⇒ 出短版。**不做第二轮重新抓取**（抓取失败是源的问题，重跑成本高且大概率无效） |
 | 全部条目被丢弃 | 当天不出图，页面显示原因（这是唯一允许"断更"的情况） |
 
 ## 7. 留档（`run_artifact`）
@@ -188,6 +189,87 @@
 
 ## 8. 提示词约定
 
-- 放 `server/app/prompts/*.md`，代码只注入变量；
-- 每个提示词声明输出 JSON Schema，并附 1 个正例；
-- 文风禁令写死：不用"据悉/值得一提的是/赋能/闭环"，不堆形容词，不复述标题。
+**提示词不在本仓**：全部在 AI 服（`Teyvat-Guide-AISystem` 的 `prompts/*.json`），按 `scene_key + version + enabled` 版本化，规范见 [`../ai/03-Prompt工程.md`](../ai/03-Prompt工程.md)。
+
+本仓只负责三件事：
+
+- 决定**发什么素材**（候选列表、待检条目、原文摘录）与**字数/条数等硬参数**；
+- 用 `rules.py` 做**确定性校验**（字数、含数字、`articleId` 在候选池内），不相信模型自述「已合规」；
+- 把 AI 服返回的 `violations[]` 转成 `warn` 并留档。
+
+契约层面的三条约定：
+
+| 约定 | 说明 |
+|---|---|
+| 场景 key | `score.<domain>` / `compose.pm` / `compose.editor` / `qa.check` / `layout.render` |
+| 输出 | 只接受 JSON，字段见 [`../ai/02-新闻Agent设计.md`](../ai/02-新闻Agent设计.md) |
+| 文风禁令 | 写进 AI 服的提示词：不用"据悉/值得一提的是/赋能/闭环"，不堆形容词，不复述标题 |
+
+## 9. 交付验收（发布闸门）
+
+> 借鉴 MoAI 的交付报告机制（见 [`../ai/09-可借鉴模式-MoAI.md`](../ai/09-可借鉴模式-MoAI.md) §1）：**证据从存储重算、摘要即凭据、改稿即作废**。
+
+### 9.1 与「无人工卡点」的关系（先说清，否则会打架）
+
+产品原则是**跑完即发布，不设人工卡点**（见 `01-产品与范围`）。验收**不阻塞发布**，它做两件事：
+
+| 动作 | 时机 | 作用 |
+|---|---|---|
+| **机器闸**（`checks`） | 出图前自动跑 | 不过 ⇒ **不出图**（或降级短版），这是唯一会阻塞的环节，且它是代码不是人 |
+| **人工签收**（`accepted`） | 发布后，你扫一眼再点 | 给这张图打「已人工核对」标记；不签收也能看、能导出，只是页面显示「未核对」 |
+
+这样既保住"每天 3 分钟"的产品目标，又不会让一次模型抽风直接变成朋友圈事故。
+
+### 9.2 交付报告结构
+
+```json
+{
+  "briefId": 12,
+  "runId": "r-20261201-1",
+  "checks": [
+    { "id": "source",  "label": "每条都有原文 URL 与抓取时间", "state": "pass" },
+    { "id": "quote",   "label": "每条 fact 的证据 quote 逐字存在于原文段落", "state": "pass" },
+    { "id": "confidence", "label": "无 unverified 条目", "state": "pass" },
+    { "id": "digest",  "label": "证据摘要可重算且与出图时一致", "state": "pass" }
+  ],
+  "manualChecks": [
+    { "id": "fact",       "label": "数字与主体没有明显错误" },
+    { "id": "timeliness", "label": "都是近 24 小时的新闻" },
+    { "id": "tone",       "label": "没有不该出现的表述" }
+  ],
+  "machinePassed": true,
+  "evidence": [
+    { "itemRank": 1, "evidenceId": "e-1001-3", "url": "https://…",
+      "capturedAt": "2026-12-01T01:20:00Z", "excerptHash": "9f2c…" }
+  ],
+  "digest": "b1f0c2…（64 位 hex）"
+}
+```
+
+`digest` = `sha256(规范化(brief 字段 + items + 全部 evidence 的 id/url/capturedAt/excerptHash + checks))`。
+
+### 9.3 四项机器检查（代码判定，不看模型怎么说）
+
+| id | 判定 | 不过怎么办 |
+|---|---|---|
+| `source` | 每条 `brief_item` 都能追到 `article.url` + `fetched_at` | 缺的直接丢该条（等于 block），补位 |
+| `quote` | `review_issue.quote` 逐字出现在对应 `evidence.excerpt` 中（字符串包含，不是模型判断） | 该条降级 `warn`，不允许 `block` |
+| `confidence` | 无 `confidence='unverified'` 的条目 | 降级为短版 |
+| `digest` | 重算摘要 == 保存的 `brief.digest` | 说明证据被改过 ⇒ 拒绝导出，要求重跑 |
+
+### 9.4 三条硬规则（照抄 MoAI 的三道闸）
+
+| # | 规则 |
+|---|---|
+| 1 | `accepted=true` 要求 `machinePassed=true` **且** `manualChecks` 逐项为真（缺项视为未确认） |
+| 2 | **改稿 / 换候选 / 重跑 = digest 变化 ⇒ 签收自动作废**，回到 `pending`（前端提示「已改稿，请重新核对」） |
+| 3 | 提交签收时若 `digest` 与实际不一致 ⇒ `40900`，**不自动接受**（防前端拿旧页签签收） |
+
+### 9.5 落点
+
+| 项 | 位置 |
+|---|---|
+| `brief.digest` / `brief.accepted_at` / `brief.accepted_by` | `03-数据模型` |
+| `GET /briefs/{id}/delivery`、`POST /briefs/{id}/accept` | `06-接口与页面` |
+| 前端「未核对」角标 + 逐项勾选面板 | `06-接口与页面` §3.4 |
+| 验收不通过时的降级（短版/不出图） | 本文 §6 |
